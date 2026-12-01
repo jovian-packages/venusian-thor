@@ -1,5 +1,13 @@
 # Log
 
+## 2026-12-01
+
+* `makes()` answers `FormatSpec::bgra8Premultiplied()` then `FormatSpec::rgba8Premultiplied()`: a frame of its own in RGBA is a target allocated as `TVG_COLORSPACE_ABGR8888`. Probed first on PHP 8.4.27 ZTS, macOS arm64, with ext-thorvg's bundled ThorVG: red read `ff0000ff` (R, G, B, A) after a full draw, kept and blended once under a backdrop canvas over the same memory, and moved by a partial redraw; an ARGB8888 own target read `0000ffff`. Tests read the bytes as they lie in memory. 108 tests. [engine](architecture/engine.md)
+* `frame()` on a surface that lends nothing makes its frame in the first of the surface's `formats()` that `makes()` names, else the first of `makes()`, by one private `made()` compared with `equals()`; the frame's `PixelMemory` carries it, and `tvg_swcanvas_alloc_target` gets the colorspace for it. On lent memory `formats()` is not read: the suite's lending surface throws if it is. 103 passed on PHP 8.4.27 NTS and ZTS with topside d688641. [engine](architecture/engine.md)
+* The 64-stop test holds every stop: the first 63 red and the 64th blue, a pixel past the gradient's end shows the last stop, so any cap below 64 reads red there; a pixel inside the ramp reads red. 100 passed on PHP 8.4.27 NTS and ZTS with topside 527d943.
+* `supports(GRADIENT_UNLIMITED_STOPS)` answers true: ThorVG allocates a gradient's stops by the count it is given and builds its color table from every one; the evidence is on the [engine](architecture/engine.md) page. A test draws a gradient of 64 stops and reads a color that comes from a stop far past the first; 100 passed on PHP 8.4.27 NTS and ZTS with topside 527d943.
+* A format is a `FormatSpec`: the frame's own memory is `FormatSpec::bgra8Premultiplied()`, the one format `makes()` answers; `draws()` answers both premultiplied formats, lent memory is judged against it with `equals()` and refused naming the formats with `describe()`, and the colorspace is picked with `equals()`. A test of each that draws. 99 tests. [engine](architecture/engine.md)
+
 ## 2026-11-30
 
 * A frame's own memory is a target ext-thorvg allocates (`tvg_swcanvas_alloc_target`), zeroed, outside `memory_limit`, freed with its canvas; it was a PHP string. `validateInstallation()` checks for the call, and the tests' lent memory uses it too. A test makes a 1920 × 1080 frame and finds PHP memory grown by less than its size. [engine](architecture/engine.md) [testing](runbooks/testing.md)

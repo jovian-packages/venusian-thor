@@ -32,6 +32,7 @@ it('answers for each capability as ThorVG has it', function (): void {
         'stroke-dashes' => true,
         'stroke-miter-limit' => true,
         'gradient-hard-stops' => true,
+        'gradient-unlimited-stops' => true,
     ]);
 });
 

@@ -6,9 +6,9 @@ use WeakMap;
 use Surface\Engines\PixelMemory;
 use Surface\Engines\FrameRequest;
 use Surface\Engines\FrameResponse;
+use Surface\NutsAndBolts\FormatSpec;
 use Surface\Contracts\Graphics\Picture;
 use Surface\Contracts\Engines\Capability;
-use Surface\Contracts\Engines\PixelLayout;
 use Surface\Contracts\Engines\FrameOutcome;
 use Surface\Engines\RenderingEngineAdapter;
 use Surface\Contracts\Engines\DrawingSurface;
@@ -47,7 +47,8 @@ class ThorVGEngine extends RenderingEngineAdapter
     {
         return match ($capability) {
             Capability::CLIP_TO_PATH, Capability::GROUP_OPACITY, Capability::GRADIENT_SPREAD,
-            Capability::STROKE_DASHES, Capability::STROKE_MITER_LIMIT, Capability::GRADIENT_HARD_STOPS => true,
+            Capability::STROKE_DASHES, Capability::STROKE_MITER_LIMIT, Capability::GRADIENT_HARD_STOPS,
+            Capability::GRADIENT_UNLIMITED_STOPS => true,
             Capability::QUADRATIC_SEGMENTS => false,
         };
     }
@@ -62,9 +63,19 @@ class ThorVGEngine extends RenderingEngineAdapter
         return [PixelMemory::class];
     }
 
+    public function draws(): array
+    {
+        return [FormatSpec::bgra8Premultiplied(), FormatSpec::rgba8Premultiplied()];
+    }
+
+    public function makes(): array
+    {
+        return [FormatSpec::bgra8Premultiplied(), FormatSpec::rgba8Premultiplied()];
+    }
+
     /**
      * A frame in memory of its own at the surface's size, or in the PixelMemory the surface lends. Lent memory is
-     * taken in a layout ThorVG keeps its content in, at the surface's size, in rows it can address.
+     * taken in a format ThorVG keeps its content in, at the surface's size, in rows it can address.
      */
     public function frame(DrawingSurface $surface): ThorVGFrame
     {
@@ -72,7 +83,7 @@ class ThorVGEngine extends RenderingEngineAdapter
         $lends = $surface->lends();
         if($lends === [])
         {
-            $frame = ThorVGFrame::own($this, $width, $height, $surface->scale());
+            $frame = ThorVGFrame::own($this, $width, $height, $surface->scale(), $this->made($surface));
         }
         elseif(in_array(PixelMemory::class, $lends, true))
         {
@@ -124,9 +135,23 @@ class ThorVGEngine extends RenderingEngineAdapter
         }
     }
 
+    /** Whether $format is one draws() names, compared as formats are. */
+    private function drawsInto(FormatSpec $format): bool
+    {
+        foreach($this->draws() as $drawn)
+        {
+            if($format->equals($drawn))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /**
      * The lent memory, refused unless ThorVG can keep its content in it as it is. ThorVG draws premultiplied in either
-     * byte order; into a straight layout it draws premultiplied and then turns the whole memory straight after every
+     * byte order; into straight memory it draws premultiplied and then turns the whole memory straight after every
      * draw, so content it does not redraw is made straight again each time.
      */
     private function lent(object $memory, int $width, int $height): PixelMemory
@@ -139,9 +164,10 @@ class ThorVGEngine extends RenderingEngineAdapter
         {
             throw new EngineException("The surface is {$width}x{$height} and lends memory of {$memory->width}x{$memory->height}.");
         }
-        if($memory->layout !== PixelLayout::BGRA_PREMULTIPLIED && $memory->layout !== PixelLayout::RGBA_PREMULTIPLIED)
+        if(! $this->drawsInto($memory->format))
         {
-            throw new EngineException('ThorVG draws into '.PixelLayout::BGRA_PREMULTIPLIED->value.' or '.PixelLayout::RGBA_PREMULTIPLIED->value." memory; the surface lends {$memory->layout->value}.");
+            $formats = implode(' or ', array_map(static fn (FormatSpec $format): string => $format->describe(), $this->draws()));
+            throw new EngineException("ThorVG draws into memory in {$formats}; the surface lends memory in {$memory->format->describe()}.");
         }
         if($memory->stride < $width * 4 || $memory->stride % 4 !== 0 || $memory->address === 0 || $memory->address % 4 !== 0)
         {
@@ -149,5 +175,23 @@ class ThorVGEngine extends RenderingEngineAdapter
         }
 
         return $memory;
+    }
+
+    /** The format of a frame of its own on $surface: the first of the surface's formats() it makes, else the first it makes. */
+    private function made(DrawingSurface $surface): FormatSpec
+    {
+        $makes = $this->makes();
+        foreach($surface->formats() as $wanted)
+        {
+            foreach($makes as $format)
+            {
+                if($format->equals($wanted))
+                {
+                    return $format;
+                }
+            }
+        }
+
+        return $makes[0];
     }
 }

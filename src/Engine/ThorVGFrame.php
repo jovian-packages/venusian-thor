@@ -7,10 +7,10 @@ use Tvg_Canvas;
 use Tvg_Region;
 use Surface\Graphics\DrawList;
 use Surface\Engines\PixelMemory;
+use Surface\NutsAndBolts\FormatSpec;
 use Surface\Contracts\Engines\Frame;
 use Surface\Contracts\Engines\FrameHolds;
 use Surface\Contracts\Engines\Capability;
-use Surface\Contracts\Engines\PixelLayout;
 use Surface\Contracts\Engines\EngineException;
 
 /**
@@ -64,26 +64,48 @@ class ThorVGFrame implements Frame
         $this->memory = $memory;
         $this->width = $memory->width;
         $this->height = $memory->height;
-        $this->colorspace = $memory->layout === PixelLayout::RGBA_PREMULTIPLIED ? TVG_COLORSPACE_ABGR8888 : TVG_COLORSPACE_ARGB8888;
+        $this->colorspace = $memory->format->equals(FormatSpec::rgba8Premultiplied()) ? TVG_COLORSPACE_ABGR8888 : TVG_COLORSPACE_ARGB8888;
         $this->partialRoot = $this->root($partial);
     }
 
     /**
      * A frame in memory of its own: a target ext-thorvg allocates for the partial canvas, zeroed to transparent black,
      * outside PHP's memory_limit. The PixelMemory it gives keeps that canvas as its owner; its address is valid until
-     * the canvas is freed or its target replaced.
+     * the canvas is freed or its target replaced. Its colorspace is the one of $format.
+     *
+     * @throws EngineException When ThorVG makes no frame in $format, or the frame cannot be made.
      */
-    public static function own(ThorVGEngine $engine, int $width, int $height, float $scale): static
+    public static function own(ThorVGEngine $engine, int $width, int $height, float $scale, FormatSpec $format): static
     {
+        $colorspace = self::colorspace($format);
         if($width < 1 || $height < 1)
         {
             throw new EngineException("ThorVG cannot make a {$width}x{$height} frame: each side is at least 1.");
         }
         $canvas = self::canvas(TVG_ENGINE_OPTION_DEFAULT);
-        ThorVGEngine::checked(tvg_swcanvas_alloc_target($canvas, $width, $width, $height, TVG_COLORSPACE_ARGB8888), 'tvg_swcanvas_alloc_target');
-        $memory = new PixelMemory(tvg_swcanvas_get_target_address($canvas), $width, $height, $width * 4, PixelLayout::BGRA_PREMULTIPLIED, $canvas);
+        ThorVGEngine::checked(tvg_swcanvas_alloc_target($canvas, $width, $width, $height, $colorspace), 'tvg_swcanvas_alloc_target');
+        $memory = new PixelMemory(tvg_swcanvas_get_target_address($canvas), $width, $height, $width * 4, $format, $canvas);
 
         return new static($engine, $canvas, $memory, $scale);
+    }
+
+    /**
+     * ThorVG's colorspace for a frame of its own in $format.
+     *
+     * @throws EngineException When ThorVG makes no frame in $format.
+     */
+    private static function colorspace(FormatSpec $format): int
+    {
+        if($format->equals(FormatSpec::bgra8Premultiplied()))
+        {
+            return TVG_COLORSPACE_ARGB8888;
+        }
+        if($format->equals(FormatSpec::rgba8Premultiplied()))
+        {
+            return TVG_COLORSPACE_ABGR8888;
+        }
+
+        throw new EngineException("ThorVG makes no frame in {$format->describe()}.");
     }
 
     /** A frame in the memory a surface lent; the PixelMemory is kept with it, and so is its owner. */

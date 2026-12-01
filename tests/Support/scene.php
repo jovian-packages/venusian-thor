@@ -7,6 +7,7 @@ use Surface\NutsAndBolts\Color;
 use Surface\Engines\PixelMemory;
 use Surface\Engines\FrameRequest;
 use Surface\Engines\FrameResponse;
+use Surface\NutsAndBolts\FormatSpec;
 use Surface\Contracts\Engines\Frame;
 use Surface\Engines\OffscreenSurface;
 use Surface\Contracts\Graphics\Group;
@@ -14,7 +15,6 @@ use Surface\Contracts\Graphics\Painter;
 use Surface\Contracts\Graphics\Picture;
 use Surface\Contracts\Graphics\Recorder;
 use Surface\Contracts\Engines\FrameHolds;
-use Surface\Contracts\Engines\PixelLayout;
 use Surface\Contracts\Engines\DrawingSurface;
 use Surface\Contracts\Engines\EngineException;
 use Surface\Contracts\NutsAndBolts\PathBuilder;
@@ -97,7 +97,7 @@ function rgba(Frame $frame, int $x, int $y): array
 
 /**
  * One pixel of the memory a frame hands over, read by ThorVG: the pixel at its address loaded as a 1 x 1 raw picture
- * in the memory's own layout and drawn onto a cleared 1 x 1 canvas in that layout, whose four bytes are then read.
+ * in the memory's own format and drawn onto a cleared 1 x 1 canvas in that format, whose four bytes are then read.
  *
  * @return array{int, int, int, int} red, green, blue, alpha, premultiplied
  */
@@ -106,7 +106,7 @@ function pixelAt(PixelMemory $memory, int $x, int $y): array
     if ($x < 0 || $y < 0 || $x >= $memory->width || $y >= $memory->height) {
         throw new OutOfRangeException("The point {$x}, {$y} is outside a frame of {$memory->width} by {$memory->height}.");
     }
-    $rgba = $memory->layout === PixelLayout::RGBA_PREMULTIPLIED;
+    $rgba = $memory->format->equals(FormatSpec::rgba8Premultiplied());
     $cs = $rgba ? TVG_COLORSPACE_ABGR8888 : TVG_COLORSPACE_ARGB8888;
     $picture = tvg_picture_new();
     tvg_picture_load_raw($picture, $memory->address + $y * $memory->stride + $x * 4, 1, 1, $cs, true) === TVG_RESULT_SUCCESS || throw new RuntimeException('ThorVG did not load the pixel.');
@@ -124,16 +124,42 @@ function pixelAt(PixelMemory $memory, int $x, int $y): array
 }
 
 /**
- * $width x $height memory ext-thorvg allocates for a ThorVG canvas and keeps, zeroed, described as a surface would
- * lend it in $layout.
+ * The four bytes of one pixel of $memory in the order they lie in memory, read by ThorVG: the pixel loaded as a 1 x 1
+ * raw picture and drawn onto a cleared 1 x 1 canvas, both in ARGB8888, so ThorVG copies the bytes as they are,
+ * whatever the memory's format.
+ *
+ * @return array{int, int, int, int}
  */
-function lentMemory(int $width, int $height, PixelLayout $layout = PixelLayout::BGRA_PREMULTIPLIED, ?int $stride = null): PixelMemory
+function bytesAt(PixelMemory $memory, int $x, int $y): array
+{
+    if ($x < 0 || $y < 0 || $x >= $memory->width || $y >= $memory->height) {
+        throw new OutOfRangeException("The point {$x}, {$y} is outside a frame of {$memory->width} by {$memory->height}.");
+    }
+    $picture = tvg_picture_new();
+    tvg_picture_load_raw($picture, $memory->address + $y * $memory->stride + $x * 4, 1, 1, TVG_COLORSPACE_ARGB8888, true) === TVG_RESULT_SUCCESS || throw new RuntimeException('ThorVG did not load the pixel.');
+    $bytes = str_repeat("\0", 4);
+    $canvas = tvg_swcanvas_create(TVG_ENGINE_OPTION_DEFAULT);
+    tvg_swcanvas_set_target($canvas, $bytes, 1, 1, 1, TVG_COLORSPACE_ARGB8888);
+    tvg_canvas_add($canvas, $picture);
+    tvg_canvas_update($canvas);
+    tvg_canvas_draw($canvas, true);
+    tvg_canvas_sync($canvas);
+
+    return [ord($bytes[0]), ord($bytes[1]), ord($bytes[2]), ord($bytes[3])];
+}
+
+/**
+ * $width x $height memory ext-thorvg allocates for a ThorVG canvas and keeps, zeroed, described as a surface would
+ * lend it in $format, premultiplied BGRA when none is given.
+ */
+function lentMemory(int $width, int $height, ?FormatSpec $format = null, ?int $stride = null): PixelMemory
 {
     $stride ??= $width * 4;
+    $format ??= FormatSpec::bgra8Premultiplied();
     $owner = tvg_swcanvas_create(TVG_ENGINE_OPTION_DEFAULT);
     tvg_swcanvas_alloc_target($owner, intdiv($stride, 4), $width, $height, TVG_COLORSPACE_ARGB8888) === TVG_RESULT_SUCCESS || throw new RuntimeException('ext-thorvg did not allocate the memory.');
 
-    return new PixelMemory(tvg_swcanvas_get_target_address($owner), $width, $height, $stride, $layout, $owner);
+    return new PixelMemory(tvg_swcanvas_get_target_address($owner), $width, $height, $stride, $format, $owner);
 }
 
 /** A surface of $width x $height at $scale that lends $lent in each of $forms. */
@@ -162,6 +188,12 @@ function lending(int $width, int $height, float $scale, object $lent, array $for
         public function lends(): array
         {
             return $this->forms;
+        }
+
+        /** A surface that lends memory is not asked which formats a frame of the engine's own is wanted in. */
+        public function formats(): array
+        {
+            throw new LogicException('formats() is read only on a surface that lends nothing.');
         }
 
         public function lend(string $form): object

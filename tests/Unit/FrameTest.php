@@ -7,11 +7,11 @@ use Surface\NutsAndBolts\Color;
 use Surface\NutsAndBolts\Affine;
 use Surface\Engines\PixelMemory;
 use Surface\Engines\FrameRequest;
+use Surface\NutsAndBolts\FormatSpec;
 use Surface\Contracts\Engines\Frame;
 use Surface\Engines\OffscreenSurface;
 use Surface\Contracts\Graphics\Painter;
 use Surface\Contracts\Engines\FrameHolds;
-use Surface\Contracts\Engines\PixelLayout;
 use Surface\Contracts\Engines\FrameOutcome;
 use Surface\Contracts\Engines\EngineException;
 use Jovian\Rendering\ThorVG\Engine\ThorVGFrame;
@@ -39,7 +39,8 @@ it('makes a frame of its own at the surface size and scale, cleared, in premulti
     expect($frame->size())->toBe([100, 100])
         ->and($frame->scale())->toBe(2.0)
         ->and($frame->gives())->toBe([PixelMemory::class])
-        ->and([$memory->width, $memory->height, $memory->stride, $memory->layout])->toBe([100, 100, 400, PixelLayout::BGRA_PREMULTIPLIED])
+        ->and([$memory->width, $memory->height, $memory->stride])->toBe([100, 100, 400])
+        ->and($memory->format->equals(FormatSpec::bgra8Premultiplied()))->toBeTrue()
         ->and(rgba($frame, 50, 50))->toBe([0, 0, 0, 0]);
 });
 
@@ -180,8 +181,8 @@ it('draws a frame of its own class made by another instance of the engine', func
         ->and(rgba($frame, 5, 5))->toBe([255, 0, 0, 255]);
 });
 
-it('draws straight into the memory a surface lends, in either premultiplied layout, at the surface scale', function (PixelLayout $layout): void {
-    $lent = lentMemory(100, 100, $layout);
+it('draws straight into the memory a surface lends, in either premultiplied format, at the surface scale', function (string $name): void {
+    $lent = lentMemory(100, 100, FormatSpec::named($name));
     $frame = engine()->frame(lending(100, 100, 2.0, $lent));
     execute($frame, scene(fn (Painter $p) => $p->fill(box($p, 0, 0, 10, 10), red())));
 
@@ -191,13 +192,13 @@ it('draws straight into the memory a surface lends, in either premultiplied layo
         ->and(pixelAt($lent, 15, 15))->toBe([255, 0, 0, 255])
         ->and(pixelAt($lent, 25, 25))->toBe([0, 0, 0, 0]);
 })->with([
-    PixelLayout::BGRA_PREMULTIPLIED,
-    PixelLayout::RGBA_PREMULTIPLIED,
+    'bgra-premultiplied',
+    'rgba-premultiplied',
 ]);
 
 it('takes lent memory whose rows are longer than the width', function (): void {
     $wide = lentMemory(160, 100);
-    $lent = new PixelMemory($wide->address, 100, 100, $wide->stride, PixelLayout::BGRA_PREMULTIPLIED, $wide);
+    $lent = new PixelMemory($wide->address, 100, 100, $wide->stride, FormatSpec::bgra8Premultiplied(), $wide);
     $frame = engine()->frame(lending(100, 100, 1.0, $lent));
     execute($frame, scene(fn (Painter $p) => $p->fill(box($p, 0, 90, 100, 100), red())));
 
@@ -213,7 +214,7 @@ it('refuses lent memory of another size, naming both', function (): void {
 
 it('refuses lent memory whose rows ThorVG cannot address', function (int $stride, int $offset): void {
     $owner = lentMemory(100, 100);
-    $lent = new PixelMemory($owner->address + $offset, 50, 50, $stride, PixelLayout::BGRA_PREMULTIPLIED, $owner);
+    $lent = new PixelMemory($owner->address + $offset, 50, 50, $stride, FormatSpec::bgra8Premultiplied(), $owner);
 
     expect(fn () => engine()->frame(lending(50, 50, 1.0, $lent)))->toThrow(EngineException::class, "a stride of {$stride}");
 })->with([
@@ -222,16 +223,37 @@ it('refuses lent memory whose rows ThorVG cannot address', function (int $stride
     'not 4-byte aligned' => [200, 2],
 ]);
 
-it('refuses lent memory in a straight layout, naming both layouts', function (PixelLayout $layout): void {
+it('refuses lent memory in a straight format, naming the formats', function (string $name, string $words): void {
     $owner = lentMemory(100, 100);
-    $lent = new PixelMemory($owner->address, 100, 100, $owner->stride, $layout, $owner);
+    $lent = new PixelMemory($owner->address, 100, 100, $owner->stride, FormatSpec::named($name), $owner);
 
     expect(fn () => engine()->frame(lending(100, 100, 1.0, $lent)))
-        ->toThrow(EngineException::class, "ThorVG draws into bgra-premultiplied or rgba-premultiplied memory; the surface lends {$layout->value}.");
+        ->toThrow(EngineException::class, "ThorVG draws into memory in 32-bit rows, BGRA, premultiplied alpha or 32-bit rows, RGBA, premultiplied alpha; the surface lends memory in {$words}.");
 })->with([
-    PixelLayout::BGRA_STRAIGHT,
-    PixelLayout::RGBA_STRAIGHT,
+    ['bgra-straight', '32-bit rows, BGRA, straight alpha'],
+    ['rgba-straight', '32-bit rows, RGBA, straight alpha'],
 ]);
+
+it('makes its own frames in the format makes() names', function (): void {
+    $memory = frame()->give(PixelMemory::class);
+
+    expect(engine()->makes())->toEqual([FormatSpec::bgra8Premultiplied(), FormatSpec::rgba8Premultiplied()])
+        ->and($memory->format->equals(engine()->makes()[0]))->toBeTrue();
+});
+
+it('draws into lent memory in each format draws() names, at the lent address', function (): void {
+    expect(engine()->draws())->toEqual([FormatSpec::bgra8Premultiplied(), FormatSpec::rgba8Premultiplied()]);
+
+    foreach (engine()->draws() as $format) {
+        $lent = lentMemory(100, 100, $format);
+        $frame = engine()->frame(lending(100, 100, 1.0, $lent));
+        execute($frame, scene(fn (Painter $p) => $p->fill(box($p, 10, 10, 30, 30), red())));
+
+        expect($frame->give(PixelMemory::class)->address)->toBe($lent->address)
+            ->and(pixelAt($lent, 20, 20))->toBe([255, 0, 0, 255])
+            ->and(pixelAt($lent, 60, 60))->toBe([0, 0, 0, 0]);
+    }
+});
 
 it('refuses a surface that lends only what it does not take', function (): void {
     expect(fn () => engine()->frame(lending(100, 100, 1.0, new stdClass(), [stdClass::class])))
@@ -287,3 +309,68 @@ it('lets a frame go when it is dropped without release, after each way of drawin
     'its own memory' => [false],
     'lent memory' => [true],
 ]);
+
+it('makes a frame of its own in the format the surface asks for, when it makes that format', function (): void {
+    $frame = engine()->frame(new OffscreenSurface(10, 10, 1.0, [FormatSpec::bgra8Premultiplied()]));
+
+    expect($frame->give(PixelMemory::class)->format->equals(FormatSpec::bgra8Premultiplied()))->toBeTrue();
+});
+
+it('makes a frame of its own in R, G, B, A bytes when the surface asks for premultiplied RGBA', function (): void {
+    $frame = engine()->frame(new OffscreenSurface(100, 100, 1.0, [FormatSpec::rgba8Premultiplied()]));
+    $memory = $frame->give(PixelMemory::class);
+    execute($frame, scene(fn (Painter $p) => $p->fill(box($p, 0, 0, 10, 10), red())));
+
+    expect($memory->format->equals(FormatSpec::rgba8Premultiplied()))->toBeTrue()
+        ->and(bytesAt($memory, 5, 5))->toBe([255, 0, 0, 255])
+        ->and(bytesAt($memory, 50, 50))->toBe([0, 0, 0, 0]);
+});
+
+it('makes a frame of its own in the first format the surface asks for that it makes', function (array $asked, FormatSpec $made, array $red): void {
+    $frame = engine()->frame(new OffscreenSurface(100, 100, 1.0, $asked));
+    $memory = $frame->give(PixelMemory::class);
+    execute($frame, scene(fn (Painter $p) => $p->fill(box($p, 0, 0, 10, 10), red())));
+
+    expect($memory->format->equals($made))->toBeTrue()
+        ->and(bytesAt($memory, 5, 5))->toBe($red);
+})->with([
+    'RGBA asked first' => fn (): array => [[FormatSpec::rgba8Premultiplied(), FormatSpec::bgra8Premultiplied()], FormatSpec::rgba8Premultiplied(), [255, 0, 0, 255]],
+    'BGRA asked first' => fn (): array => [[FormatSpec::bgra8Premultiplied(), FormatSpec::rgba8Premultiplied()], FormatSpec::bgra8Premultiplied(), [0, 0, 255, 255]],
+]);
+
+it('redraws only what changed in a frame of its own in premultiplied RGBA, in R, G, B, A bytes', function (): void {
+    $frame = engine()->frame(new OffscreenSurface(100, 100, 1.0, [FormatSpec::rgba8Premultiplied()]));
+    $memory = $frame->give(PixelMemory::class);
+    $root = recorder()->group()->add(square(0, 0, 10, red()));
+    held($frame, FrameHolds::NOTHING, list_of($root));
+    $root->add(square(50, 50, 10, blue()));
+    $response = held($frame, FrameHolds::LAST_DRAW, list_of($root));
+
+    expect($response->changed)->not->toBe([[0, 0, 100, 100]])
+        ->and(bytesAt($memory, 5, 5))->toBe([255, 0, 0, 255])
+        ->and(bytesAt($memory, 55, 55))->toBe([0, 0, 255, 255])
+        ->and(bytesAt($memory, 80, 20))->toBe([0, 0, 0, 0]);
+});
+
+it('draws a backdrop over a frame of its own in premultiplied RGBA, in R, G, B, A bytes', function (): void {
+    $frame = engine()->frame(new OffscreenSurface(100, 100, 1.0, [FormatSpec::rgba8Premultiplied()]));
+    $memory = $frame->give(PixelMemory::class);
+    held($frame, FrameHolds::NOTHING, list_of(recorder()->group()->add(square(0, 0, 10, red()))));
+    held($frame, FrameHolds::BACKDROP, list_of(recorder()->group()->add(square(50, 50, 10, blue()))));
+
+    expect(bytesAt($memory, 5, 5))->toBe([255, 0, 0, 255])
+        ->and(bytesAt($memory, 55, 55))->toBe([0, 0, 255, 255])
+        ->and(bytesAt($memory, 80, 20))->toBe([0, 0, 0, 0]);
+});
+
+it('makes a frame of its own in the first format it makes when the surface asks only for one it does not make', function (): void {
+    $frame = engine()->frame(new OffscreenSurface(10, 10, 1.0, [FormatSpec::rgba8Straight()]));
+
+    expect($frame->give(PixelMemory::class)->format->equals(engine()->makes()[0]))->toBeTrue();
+});
+
+it('makes a frame of its own in the first format it makes when the surface asks for none', function (): void {
+    $frame = engine()->frame(new OffscreenSurface(10, 10, 1.0, []));
+
+    expect($frame->give(PixelMemory::class)->format->equals(engine()->makes()[0]))->toBeTrue();
+});

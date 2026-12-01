@@ -82,3 +82,14 @@ it('draws two stops at one offset as a hard edge, red on its near side and blue 
     expect(rgba($frame, 49, 5))->toBe([255, 0, 0, 255])
         ->and(rgba($frame, 50, 5))->toBe([0, 0, 255, 255]);
 });
+
+it('holds all 64 stops of a gradient: past its end it shows the 64th, and misses nothing', function (): void {
+    // 64 stops at even steps across x 0 to 50, the first 63 red and the 64th blue; past x 50 the pad shows the last stop
+    $stops = array_map(static fn (int $i): array => [$i / 63, $i < 63 ? red() : blue()], range(0, 63));
+    $frame = frame();
+    $response = execute($frame, scene(fn (Painter $p) => $p->fill(box($p, 0, 0, 100, 10), new LinearGradient(0, 0, 50, 0, $stops))));
+
+    expect($response->missed)->toBe([])
+        ->and(rgba($frame, 10, 5))->toBe([255, 0, 0, 255])
+        ->and(rgba($frame, 90, 5))->toBe([0, 0, 255, 255]);
+});

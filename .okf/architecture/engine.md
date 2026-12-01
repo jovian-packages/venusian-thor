@@ -5,7 +5,7 @@ description: The thorvg engine - what it makes of a request, the scene a frame k
 resource: src/Engine/
 tags: [thorvg, engines]
 status: draft
-generated: { by: claude-opus/5.5, at: 2026-12-01T00:06:02Z }
+generated: { by: claude-opus/5.5, at: 2026-12-01T17:18:39Z }
 sources:
   - id: engine
     resource: src/Engine/
@@ -67,13 +67,13 @@ With no options, ThorVG's dirty regions are off: `preRender` returns at once (`t
 
 # Frames
 
-`frame(DrawingSurface)` takes the surface's size and scale. A surface that lends nothing gets memory of its own: a target ext-thorvg allocates for the first canvas (`tvg_swcanvas_alloc_target`), zeroed, outside PHP's `memory_limit`, `BGRA_PREMULTIPLIED` (`TVG_COLORSPACE_ARGB8888`), its address read by `tvg_swcanvas_get_target_address`. The `PixelMemory` it gives holds that canvas as its owner; the address is valid until the canvas is freed or its target replaced, and the memory is freed with the canvas. No pixel memory is a PHP string. A surface that lends `PixelMemory` gets both canvases over that memory at its address, and the frame gives that same `PixelMemory`. Lent memory is refused in `frame()`, before ThorVG is handed it, when it is of another size than the surface (both sizes named), in rows ThorVG cannot address (a stride shorter than the width, not whole pixels, or an address that is 0 or not 4-byte aligned, the stride named; ThorVG takes the stride in pixels), or in a straight layout, naming both layouts by value. `execute()` first refuses a frame that is not a `ThorVGFrame`, naming its class. A released frame refuses; `release()` lets the canvases go, and a `PixelMemory` already given, or the lender, still holds the memory.
+`frame(DrawingSurface)` takes the surface's size and scale. A surface that lends nothing gets memory of its own: a target ext-thorvg allocates for the first canvas (`tvg_swcanvas_alloc_target`), zeroed, outside PHP's `memory_limit`, in one of the two formats `makes()` answers, `FormatSpec::bgra8Premultiplied()` (`TVG_COLORSPACE_ARGB8888`) then `FormatSpec::rgba8Premultiplied()` (`TVG_COLORSPACE_ABGR8888`), its address read by `tvg_swcanvas_get_target_address`. The `PixelMemory` it gives holds that canvas as its owner; the address is valid until the canvas is freed or its target replaced, and the memory is freed with the canvas. No pixel memory is a PHP string. A frame of its own is in the first of the surface's `formats()` that `makes()` names, else in the first of `makes()`, so no surface is refused for a format; on lent memory `formats()` is not read. A surface that lends `PixelMemory` gets both canvases over that memory at its address, and the frame gives that same `PixelMemory`. Lent memory is refused in `frame()`, before ThorVG is handed it, when it is of another size than the surface (both sizes named), in rows ThorVG cannot address (a stride shorter than the width, not whole pixels, or an address that is 0 or not 4-byte aligned, the stride named; ThorVG takes the stride in pixels), or in a format `draws()` does not name, compared with `equals()`, naming the formats with `describe()`. `execute()` first refuses a frame that is not a `ThorVGFrame`, naming its class. A released frame refuses; `release()` lets the canvases go, and a `PixelMemory` already given, or the lender, still holds the memory.
 
-| Layout | ThorVG colorspace | Taken |
+| Format | ThorVG colorspace | Taken |
 |---|---|---|
-| `BGRA_PREMULTIPLIED` | `TVG_COLORSPACE_ARGB8888` | given and lent |
-| `RGBA_PREMULTIPLIED` | `TVG_COLORSPACE_ABGR8888` | lent |
-| `BGRA_STRAIGHT`, `RGBA_STRAIGHT` | `ARGB8888S`, `ABGR8888S` | refused. ThorVG draws premultiplied and then makes the whole memory straight after every draw (`postRender`, `tvgSwRenderer.cpp` 356-362), while a partial draw clears and redraws only its regions (324-339), so content it did not redraw is divided by its alpha again each draw. Probed: a pixel outside the changed region went 3163c780, 61c5ff80, c1ffff80 over three draws in `ARGB8888S` and stayed 19326480 in `ARGB8888`. thorvg#4751, open, is this: its scene, a half-opaque group beside a recolored square on `ARGB8888S`, differs from a new full draw by 84000 bytes (the group's color bytes) at each of its four frames, and by none on `ARGB8888`.[^issue4751] |
+| `FormatSpec::bgra8Premultiplied()` | `TVG_COLORSPACE_ARGB8888` | made and drawn into (`makes()`, `draws()`) |
+| `FormatSpec::rgba8Premultiplied()` | `TVG_COLORSPACE_ABGR8888` | made and drawn into (`makes()`, `draws()`) |
+| `FormatSpec::bgra8Straight()`, `FormatSpec::rgba8Straight()` | `ARGB8888S`, `ABGR8888S` | refused. ThorVG draws premultiplied and then makes the whole memory straight after every draw (`postRender`, `tvgSwRenderer.cpp` 356-362), while a partial draw clears and redraws only its regions (324-339), so content it did not redraw is divided by its alpha again each draw. Probed: a pixel outside the changed region went 3163c780, 61c5ff80, c1ffff80 over three draws in `ARGB8888S` and stayed 19326480 in `ARGB8888`. thorvg#4751, open, is this: its scene, a half-opaque group beside a recolored square on `ARGB8888S`, differs from a new full draw by 84000 bytes (the group's color bytes) at each of its four frames, and by none on `ARGB8888`.[^issue4751] |
 
 # What ThorVG lacks
 
@@ -86,6 +86,7 @@ With no options, ThorVG's dirty regions are off: `preRender` returns at once (`t
 | `STROKE_DASHES` | has it | `tvg_shape_set_stroke_dash`, the pattern and its offset. |
 | `STROKE_MITER_LIMIT` | has it | `tvg_shape_set_stroke_miterlimit`; past the limit a miter is cut to a bevel, topside's `MITER`. |
 | `GRADIENT_HARD_STOPS` | has it | its color table takes the later color at two stops at one offset (`tvgSwFill.cpp` 88-141). Found as it is: two stops at offset 0 leave table entry 0 the first color, and a hard stop at 0 or 1 under repeat is softened by the wrap blend; nothing is built around either. |
+| `GRADIENT_UNLIMITED_STOPS` | has it | `Fill::update` reallocates the stops by the count it is given (`tvgFill.h` 59-76), and the software renderer walks every one into its color table (`_genColorTable`, `tvgSwFill.cpp` 89-141). The table holds 1024 colors (`SW_COLOR_TABLE`, `tvgSwCommon.h` 36): a table of colors, not a limit on stops. |
 
 # Where the partial redraw falls short
 
