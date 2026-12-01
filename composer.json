@@ -1,15 +1,13 @@
 {
     "name": "jovian/venusian-thor",
-    "description": "ThorVG rasterization and painting drivers for Venusian Topside, through ext-thorvg.",
+    "description": "ThorVG for Venusian Topside: the thorvg drawing engine, through ext-thorvg.",
     "version": "0.11.0",
     "type": "library",
     "keywords": [
         "framework",
         "venusian",
         "topside",
-        "rasterization",
-        "rasterizer",
-        "painting",
+        "engines",
         "thorvg"
     ],
     "license": "MIT",
@@ -30,16 +28,17 @@
         "venusian/topside": "^0.11.5"
     },
     "require-dev": {
-        "pestphp/pest": "^4"
+        "pestphp/pest": "^4",
+        "venusian/framework": "^0.11.0"
     },
     "autoload": {
         "psr-4": {
-            "Jovian\\Rendering\\Thor\\": "src/"
+            "Jovian\\Rendering\\ThorVG\\": "src/"
         }
     },
     "autoload-dev": {
         "psr-4": {
-            "Jovian\\Rendering\\Thor\\Tests\\": "tests/"
+            "Jovian\\Rendering\\ThorVG\\Tests\\": "tests/"
         }
     },
     "config": {
@@ -54,7 +53,7 @@
         },
         "venusian": {
             "providers": [
-                "Jovian\\Rendering\\Thor\\Providers\\VenusianThorServiceProvider"
+                "Jovian\\Rendering\\ThorVG\\Providers\\VenusianThorServiceProvider"
             ]
         }
     },

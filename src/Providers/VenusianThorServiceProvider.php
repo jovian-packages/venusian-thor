@@ -1,70 +1,27 @@
 <?php
 
-namespace Jovian\Rendering\Thor\Providers;
+namespace Jovian\Rendering\ThorVG\Providers;
 
-use Jovian\Rendering\Thor\Framebuffers\ThorVGFramebufferDriver;
-use Jovian\Rendering\Thor\Images\ThorImageDecoderDriver;
-use Jovian\Rendering\Thor\ThorVGPaintingDriver;
-use Jovian\Rendering\Thor\ThorVGRasterizationDriver;
-use Jovian\Rendering\Thor\Stroking\ThorVGStrokingDriver;
-use ReflectionException;
+use Surface\Engines\EngineManager;
 use Voyager\NutsAndBolts\ServiceProvider;
+use Voyager\Contracts\Core\FrameworkCore;
+use Jovian\Rendering\ThorVG\Engine\ThorVGEngine;
 
 class VenusianThorServiceProvider extends ServiceProvider
 {
-    /**
-     * Registers 'thorvg' on Velvet's framebuffers, rasterizers and painters.
-     *
-     * @throws ReflectionException
-     */
+    public function register(): void
+    {
+        $this->callAfterResolving('engines', function (EngineManager $engines): void {
+            $engines->extend('thorvg', fn (FrameworkCore $app) => new ThorVGEngine(
+                (int) $app->make('config')->get('thorvg.threads', 0),
+            ));
+        });
+    }
+
     public function boot(): void
     {
-        $this->registerVelvetDrivers();
-    }
-
-    protected function registerVelvetDrivers(): void
-    {
-        $this->registerVelvetFramebufferDriver();
-        $this->registerVelvetRasterizationDriver();
-        $this->registerVelvetPaintbrushDriver();
-        $this->registerStrokingDriver();
-        $this->registerImageDecoder();
-    }
-
-    /** 'thorvg' on Velvet's rasterizers. */
-    protected function registerVelvetRasterizationDriver(): void
-    {
-        app('velvet.rasterizers')->extend('thorvg', fn () => new ThorVGRasterizationDriver());
-    }
-
-    /** 'thorvg' on Velvet's framebuffers. */
-    protected function registerVelvetFramebufferDriver(): void
-    {
-        app('velvet.framebuffers')->extend('thorvg', fn () => new ThorVGFramebufferDriver());
-    }
-
-    /** 'thorvg' on Velvet's painters. */
-    protected function registerVelvetPaintbrushDriver(): void
-    {
-        app('velvet.painters')->extend('thorvg', fn () => new ThorVGPaintingDriver());
-    }
-
-    /**
-     * 'thorvg' on Topside's strokers: stroking is Rendering's, for every engine, not Velvet's.
-     *
-     * @throws ReflectionException
-     */
-    /** 'thorvg' on Images' decoders. PNG and JPEG, drawn straight into the frame at its own size. */
-    protected function registerImageDecoder(): void
-    {
-        if (! extension_loaded('thorvg')) {
-            return;
-        }
-        app('images.decoders')->extend('thorvg', fn () => new ThorImageDecoderDriver());
-    }
-
-    protected function registerStrokingDriver(): void
-    {
-        app('strokers')->extend('thorvg', fn () => new ThorVGStrokingDriver());
+        $source = realpath($raw = __DIR__.'/../../config/thorvg.php') ?: $raw;
+        $this->publishes([$source => $this->app->configPath('thorvg.php')], 'thorvg-config');
+        $this->mergeConfigFrom($source, 'thorvg');
     }
 }

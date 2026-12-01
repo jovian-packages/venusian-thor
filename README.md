@@ -1,47 +1,79 @@
 # jovian/venusian-thor
 
-The `thorvg` rasterization and painting drivers for [Venusian Topside](https://github.com/VenusianPHP/topside): shapes drawn by [ThorVG](https://github.com/thorvg/thorvg) through [ext-thorvg](https://github.com/php-io-extensions/thorvg).
+[ThorVG](https://www.thorvg.org) for Venusian Topside, through [ext-thorvg](https://github.com/php-io-extensions/thorvg): the `thorvg` drawing engine. It reads a draw list into a scene ThorVG keeps for each frame and draws it on the CPU into memory of its own or memory a surface lends it. A request whose frame holds its last draw is drawn by changing only what differs, and ThorVG answers the regions it redrew.
+
+## Requirements
+
+- Linux or macOS, PHP 8.4+.
+- [ext-thorvg](https://github.com/php-io-extensions/thorvg) 0.11, which builds the ThorVG 1.1.3 it ships with, with its `tvg_shape_append_segments()` and `tvg_swcanvas_alloc_target()`.
+- venusian/topside 0.11.
+
+## Install
 
 ```bash
 composer require jovian/venusian-thor
 ```
 
-The service provider registers `thorvg` on Topside's rasterization and painting managers. Pick it like any other driver, or let `auto` try it; without ext-thorvg loaded the drivers refuse to construct and `auto` moves on.
+The provider registers `thorvg` on topside's engine manager. Name it in config to make it the default:
 
-## What ThorVG does here
+```php
+// config/engines.php
+return ['default' => 'thorvg'];
+```
 
-- **Anti-aliased path fills** (rasterization), which is everything Topside's shared rasterizer lowers shapes and strokes to.
-- **Anti-aliased shapes and gradients** (painting): `path`, `gradpath`, `polyline`, `ellipse`, `ring`, `roundrect` and `roundring` commands.
-- **Everything else comes from VelvetGE:** hard edges, clears, shadows, glass, layers, images, glyphs and spans.
+Publish `config/thorvg.php` with the `thorvg-config` tag to set ThorVG's worker threads (`threads`, 0 by default, which draws on the calling thread). ThorVG counts its inits, and only the first in the process sets the threads.
 
-## Images
+## Usage
 
-`thorvg` on Images reads PNG and JPEG. A picture is drawn at its natural size onto a software canvas aimed at the frame, in a straight colorspace. An opaque pixel matches the file. A partial pixel can be 1 off, because ThorVG premultiplies and the straight target divides that back out. The draw replaces the frame: it does not blend into the pixels that were there. WebP is a loader this build has; a flat `0x102030` stored at quality 100 came back `0x301522`, so WebP is not claimed. SVG has no fixed pixel size.
+```php
+use Surface\NutsAndBolts\Color;
+use Surface\Engines\PixelMemory;
+use Surface\Engines\FrameRequest;
+use Surface\Engines\OffscreenSurface;
+use Surface\Contracts\Graphics\Painter;
+use Surface\Contracts\Engines\FrameHolds;
 
-## Where it draws
+$recorder = app('graphics.recorders')->driver();
+$root = $recorder->group()->add($recorder->record(
+    fn (Painter $painter) => $painter->fill(
+        $painter->path()->moveTo(10, 10)->lineTo(90, 10)->lineTo(50, 90)->close(),
+        new Color(1.0, 0.0, 0.0),
+    ),
+));
 
-- **In place**, straight into the framebuffer's memory, when that memory is 32-bit rows in the order B G R A or R G B A, top row first. This holds for a frame with any transparency: ThorVG's premultiplied source-over on the stored bytes is the same arithmetic as VelvetGE's blend.
-- **As coverage**, for every other layout (A R G B, A B G R, 565, 24-bit, mono, palettes, stores with no memory): ThorVG fills the path in white on a scratch buffer, `tvg_swcanvas_get_alpha()` reads the coverage out in one call, and the framebuffer's own store blends it. A painter on such a frame is VelvetGE's.
+$engine = app('engines')->driver('thorvg');
+$frame = $engine->frame(new OffscreenSurface(100, 100));
+$engine->execute(new FrameRequest($frame, [$recorder->list($root)]));
 
-## How it differs from VelvetGE
+// later, after the tree changed and nothing else wrote into the frame
+$response = $engine->execute(new FrameRequest($frame, [$recorder->list($root)], holds: FrameHolds::LAST_DRAW));
+$response->changed;                              // the regions ThorVG redrew
+$memory = $frame->give(PixelMemory::class);      // address, width, height, stride, BGRA_PREMULTIPLIED
+```
 
-- **Edges.** Coverage at a shape's edge is ThorVG's own. On simple shapes every pixel is within 11 of VelvetGE's coverage (out of 255). Where a path's contours cross inside one pixel the two resolve the overlap differently, and a pixel can differ by up to 197; under 0.5% of a shape's pixels, with areas within 0.4% (`ThorVGScanner::TOLERANCE`).
-- **Blending in place.** Against VelvetGE blending ThorVG's own coverage, a shape drawn in place is at most 5 off per byte: of the bytes that differ, 96.9% are 1 off, 3.1% are 2, under 0.02% are 3 to 5 (`ThorVGSurface::BLEND`). Shapes drawn over one another add up.
-- **Painting.** Against the native painter, one shape at a time: worst per-byte distance 4 on rects, 6 on lines, 19 on ellipses, 31 on round rects, 34 on rings (`ThorVGBrush::TOLERANCE` = 40). Paths, strokes, polylines and gradient paths pass 40 only where their contours cross inside a pixel, under 0.4% of the pixels that differ. Gradients are ThorVG's own, built from VelvetGE's 256-colour ramp: 99.8% of differing pixels are within 8.
-- **Damage.** In place, the region reported for a shape is its extents inside the clip. It always holds every pixel changed; a sliver too thin to cover a pixel can make it larger than the coverage route reports.
+## Behavior
 
-Speed, 200 draws on a 1024×768 B G R A frame (topside e4139a4, Apple silicon): fill path 58 ms (`ext` 115, `native` 3,879), stroke path 207 (289, 9,171), linear gradient 152 (241, 4,268), radial gradient 156 (304, 4,977), small rects 7 (4, 116).
+- **Frames.** A frame is memory at one address for its life and two ThorVG canvases on it. On a surface that lends nothing, the memory is the frame's own, `BGRA_PREMULTIPLIED`, at the surface's size: ext-thorvg allocates it for the frame's canvas, zeroed, outside PHP's `memory_limit`, and frees it with the canvas, which the `PixelMemory` the frame gives keeps alive. On one that lends `PixelMemory` in `BGRA_PREMULTIPLIED` or `RGBA_PREMULTIPLIED` at the surface's size, ThorVG draws into that memory at its stride, and the frame gives that same `PixelMemory` back. Memory of another size, with rows ThorVG cannot address (a stride shorter than a row, not whole pixels, or an address that is 0 or not 4-byte aligned), or in a straight layout (the refusal names both layouts) is refused when the frame is made: into a straight layout ThorVG draws premultiplied and then makes the whole memory straight after every draw, so what it did not redraw drifts. A frame's width and height are pixels; the surface's scale is how many pixels one drawing unit covers and applies to the whole request. A frame gives `PixelMemory`; no pixel is ever a PHP value.
+- **What a frame keeps.** ThorVG's scene for the lists: a node for each group and each picture, kept between requests. A request changes in ThorVG only what differs: nodes added, removed or moved, a group's transform and opacity. A group whose clip changed is made again with all it holds. A picture never changes, so it is read once into a ThorVG scene for as long as it lives, and each place it is drawn holds ThorVG's duplicate of it.
+- **Requests.** `execute()` draws a request's lists in order, as `$holds` says the frame is:
+  - `NOTHING`: cleared and drawn whole; the whole frame changed.
+  - `LAST_DRAW`: only what changed is redrawn, and the response's `changed` is ThorVG's dirty regions, none when nothing changed. It is drawn whole, the whole frame changed, unless the frame's own record says the last request drawn into it was finished this way or as `NOTHING`, and whenever a clip on a kept node was added, changed or removed: ThorVG's partial redraw does not see every clip change.
+  - `BACKDROP`: every paint drawn over what the frame holds, nothing cleared, by a second canvas ThorVG makes with no options; the whole frame changed.
+  It never reads the request's `$layouts`: the memory is laid out as ThorVG draws, and converting it is a middleware's work. It draws only into a frame of its own class, and refuses any other before ThorVG is touched. Every ThorVG result is checked; a request that throws drops the scene that drew it, and the next one draws whole from a scene built again.
+- **Drawing.** Paths, cubic segments, fill rules, solid colors, linear and radial gradients with every spread and hard stops, caps, joins, miter limits, dashes, clips, group opacity, save, restore and transforms are ThorVG's own. A clip, in a picture or a group's, is the inside of its path by the non-zero rule. A path goes to ThorVG from its own memory in one call, whatever its length; ThorVG keeps its numbers as 32-bit floats, narrowed as its own path calls narrow them.
+- **A partial redraw on NEON.** On an arm64 build ThorVG blends a translucent span's pairs of pixels by one rounding and its odd pixels by another, so a pixel at the edge of a redrawn region can be one level off what a whole draw gives, for each translucent paint over it, until a later region covers it. Upstream, the change that would align them was declined (thorvg/thorvg#4830). The engine page has the evidence.
+- **What ThorVG lacks** is left out with all that is inside it, and the rest is drawn:
 
-## Three ThorVG behaviours the drivers work around
+| Capability | Left out |
+|---|---|
+| `QUADRATIC_SEGMENTS` | the fill or stroke whose path holds a quadratic, a clip whose path holds one with everything under it until its restore, and a group whose clip holds one with all it holds: ThorVG's path has no quadratic command |
 
-- The canvas is made with `TVG_ENGINE_OPTION_NONE`. With the default option ThorVG clears the regions it redraws, which erases earlier drawing on a reused canvas.
-- The canvas colorspace is a premultiplied one. ThorVG's straight-alpha ("S") colorspaces rewrite the whole buffer after every draw.
-- A four-point contour is given a fifth point on its first edge. ThorVG fills a four-line axis-aligned rectangle on whole pixels with no anti-aliasing.
+The response's `missed` names the capabilities it missed, under `LAST_DRAW` too, whether or not that part was redrawn; `supports()` answers beforehand, and one `CapabilityMissing` mail (`engine.capability.missing.thorvg`) goes out the first time each is missed, through topside's `RenderingEngineAdapter`.
 
-## Requirements
+## Testing
 
-PHP 8.4+, ext-thorvg 0.11 with `tvg_swcanvas_get_alpha()` (php-io-extensions/thorvg 0306b19 or later), venusian/topside 0.11.5+ (e4139a4 or later).
+See [.okf/runbooks/testing.md](.okf/runbooks/testing.md). The tests need ext-thorvg.
 
 ## License
 
-MIT.
+MIT. See [LICENSE](LICENSE).

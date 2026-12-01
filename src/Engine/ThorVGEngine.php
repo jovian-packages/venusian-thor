@@ -1,0 +1,153 @@
+<?php
+
+namespace Jovian\Rendering\ThorVG\Engine;
+
+use WeakMap;
+use Surface\Engines\PixelMemory;
+use Surface\Engines\FrameRequest;
+use Surface\Engines\FrameResponse;
+use Surface\Contracts\Graphics\Picture;
+use Surface\Contracts\Engines\Capability;
+use Surface\Contracts\Engines\PixelLayout;
+use Surface\Contracts\Engines\FrameOutcome;
+use Surface\Engines\RenderingEngineAdapter;
+use Surface\Contracts\Engines\DrawingSurface;
+use Surface\Contracts\Engines\EngineException;
+
+/**
+ * ThorVG as an engine: it keeps a scene of its own for each frame and draws into premultiplied memory, its own or
+ * memory a surface lends it. A request whose frame holds its last draw is drawn by changing only what differs, and
+ * ThorVG answers the regions it redrew.
+ */
+class ThorVGEngine extends RenderingEngineAdapter
+{
+    /** @var WeakMap<Picture, ThorVGPicture> each picture compiled, for as long as the picture lives */
+    public readonly WeakMap $kept;
+
+    /** @param int $threads ThorVG's worker threads; 0 draws on the calling thread. */
+    public function __construct(int $threads = 0)
+    {
+        $this->validateInstallation();
+        $threads >= 0 || throw new EngineException("ThorVG's thread count is 0 or more, got {$threads}.");
+        self::checked(tvg_engine_init($threads), 'tvg_engine_init');
+        $this->kept = new WeakMap();
+    }
+
+    public function name(): string
+    {
+        return 'thorvg';
+    }
+
+    /**
+     * ThorVG's path has no quadratic command: its commands are move, line, cubic and close.
+     *
+     * @see https://github.com/thorvg/thorvg/blob/v1.1.3/inc/thorvg.h
+     */
+    public function supports(Capability $capability): bool
+    {
+        return match ($capability) {
+            Capability::CLIP_TO_PATH, Capability::GROUP_OPACITY, Capability::GRADIENT_SPREAD,
+            Capability::STROKE_DASHES, Capability::STROKE_MITER_LIMIT, Capability::GRADIENT_HARD_STOPS => true,
+            Capability::QUADRATIC_SEGMENTS => false,
+        };
+    }
+
+    public function gives(): array
+    {
+        return [PixelMemory::class];
+    }
+
+    public function takes(): array
+    {
+        return [PixelMemory::class];
+    }
+
+    /**
+     * A frame in memory of its own at the surface's size, or in the PixelMemory the surface lends. Lent memory is
+     * taken in a layout ThorVG keeps its content in, at the surface's size, in rows it can address.
+     */
+    public function frame(DrawingSurface $surface): ThorVGFrame
+    {
+        [$width, $height] = $surface->size();
+        $lends = $surface->lends();
+        if($lends === [])
+        {
+            $frame = ThorVGFrame::own($this, $width, $height, $surface->scale());
+        }
+        elseif(in_array(PixelMemory::class, $lends, true))
+        {
+            $frame = ThorVGFrame::lent($this, $this->lent($surface->lend(PixelMemory::class), $width, $height), $surface->scale());
+        }
+        else
+        {
+            throw new EngineException('ThorVG draws onto '.implode(', ', $this->takes()).'; the surface lends '.implode(', ', $lends).'.');
+        }
+
+        return $frame;
+    }
+
+    public function execute(FrameRequest $request): FrameResponse
+    {
+        $frame = $request->frame;
+        if(! $frame instanceof ThorVGFrame)
+        {
+            throw new EngineException('The thorvg engine draws only into its own frames; it was handed a '.$frame::class.'.');
+        }
+
+        [$changed, $missed] = $frame->draw($request->lists, $request->holds);
+        foreach($missed as $capability)
+        {
+            $this->missed($capability);
+        }
+
+        return new FrameResponse($frame, FrameOutcome::DRAWN, $changed, $missed);
+    }
+
+    /**
+     * Throws unless ThorVG answered success.
+     *
+     * @throws EngineException
+     */
+    public static function checked(int $result, string $call): void
+    {
+        if($result !== TVG_RESULT_SUCCESS)
+        {
+            throw new EngineException("ThorVG refused {$call}(): result {$result}.");
+        }
+    }
+
+    protected function validateInstallation(): void
+    {
+        if(! function_exists('tvg_shape_append_segments') || ! function_exists('tvg_swcanvas_alloc_target'))
+        {
+            throw new EngineException("Missing ext-thorvg with tvg_shape_append_segments() and tvg_swcanvas_alloc_target(): install it using 'pie install php-io-extensions/thorvg'");
+        }
+    }
+
+    /**
+     * The lent memory, refused unless ThorVG can keep its content in it as it is. ThorVG draws premultiplied in either
+     * byte order; into a straight layout it draws premultiplied and then turns the whole memory straight after every
+     * draw, so content it does not redraw is made straight again each time.
+     */
+    private function lent(object $memory, int $width, int $height): PixelMemory
+    {
+        if(! $memory instanceof PixelMemory)
+        {
+            throw new EngineException('The surface lent a '.$memory::class.' as '.PixelMemory::class.'.');
+        }
+        if($memory->width !== $width || $memory->height !== $height)
+        {
+            throw new EngineException("The surface is {$width}x{$height} and lends memory of {$memory->width}x{$memory->height}.");
+        }
+        if($memory->layout !== PixelLayout::BGRA_PREMULTIPLIED && $memory->layout !== PixelLayout::RGBA_PREMULTIPLIED)
+        {
+            throw new EngineException('ThorVG draws into '.PixelLayout::BGRA_PREMULTIPLIED->value.' or '.PixelLayout::RGBA_PREMULTIPLIED->value." memory; the surface lends {$memory->layout->value}.");
+        }
+        if($memory->stride < $width * 4 || $memory->stride % 4 !== 0 || $memory->address === 0 || $memory->address % 4 !== 0)
+        {
+            throw new EngineException("ThorVG draws into rows of 4-byte pixels at a non-zero, 4-byte aligned address, each row at least {$width} pixels; the surface lends a stride of {$memory->stride} at address {$memory->address}.");
+        }
+
+        return $memory;
+    }
+}
