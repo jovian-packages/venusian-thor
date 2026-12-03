@@ -255,9 +255,11 @@ it('draws into lent memory in each format draws() names, at the lent address', f
     }
 });
 
-it('refuses a surface that lends only what it does not take', function (): void {
-    expect(fn () => engine()->frame(lending(100, 100, 1.0, new stdClass(), [stdClass::class])))
-        ->toThrow(EngineException::class, 'the surface lends stdClass');
+it('makes a frame of its own, in the first format wanted, on a surface that lends only another form', function (): void {
+    $frame = engine()->frame(lending(100, 100, 1.0, new stdClass(), [stdClass::class], [FormatSpec::rgba8Premultiplied()]));
+
+    expect($frame->give(PixelMemory::class)->format->equals(FormatSpec::rgba8Premultiplied()))->toBeTrue()
+        ->and($frame->give(PixelMemory::class)->width)->toBe(100);
 });
 
 it('refuses a size ThorVG cannot make', function (): void {

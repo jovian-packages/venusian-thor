@@ -74,27 +74,19 @@ class ThorVGEngine extends RenderingEngineAdapter
     }
 
     /**
-     * A frame in memory of its own at the surface's size, or in the PixelMemory the surface lends. Lent memory is
-     * taken in a format ThorVG keeps its content in, at the surface's size, in rows it can address.
+     * A frame in the PixelMemory the surface lends, or, when it lends no PixelMemory, in memory of its own at the
+     * surface's size. Lent memory is taken in a format ThorVG keeps its content in, at the surface's size, in rows it
+     * can address.
      */
     public function frame(DrawingSurface $surface): ThorVGFrame
     {
         [$width, $height] = $surface->size();
-        $lends = $surface->lends();
-        if($lends === [])
+        if(in_array(PixelMemory::class, $surface->lends(), true))
         {
-            $frame = ThorVGFrame::own($this, $width, $height, $surface->scale(), $this->made($surface));
-        }
-        elseif(in_array(PixelMemory::class, $lends, true))
-        {
-            $frame = ThorVGFrame::lent($this, $this->lent($surface->lend(PixelMemory::class), $width, $height), $surface->scale());
-        }
-        else
-        {
-            throw new EngineException('ThorVG draws onto '.implode(', ', $this->takes()).'; the surface lends '.implode(', ', $lends).'.');
+            return ThorVGFrame::lent($this, $this->lent($surface->lend(PixelMemory::class), $width, $height), $surface->scale());
         }
 
-        return $frame;
+        return ThorVGFrame::own($this, $width, $height, $surface->scale(), $this->made($surface));
     }
 
     public function execute(FrameRequest $request): FrameResponse

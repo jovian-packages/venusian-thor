@@ -1,5 +1,9 @@
 # Log
 
+## 2026-12-03
+
+* `frame()` takes the memory a surface lends as `PixelMemory`, and otherwise makes a frame of its own from `formats()`, whether the surface lends nothing or only forms the engine does not take (topside 93f3ab1): the "lends only another form" refusal is gone. A test: a surface lending only another form gets a frame of the engine's own in its first wanted format. [engine](architecture/engine.md)
+
 ## 2026-12-01
 
 * `makes()` answers `FormatSpec::bgra8Premultiplied()` then `FormatSpec::rgba8Premultiplied()`: a frame of its own in RGBA is a target allocated as `TVG_COLORSPACE_ABGR8888`. Probed first on PHP 8.4.27 ZTS, macOS arm64, with ext-thorvg's bundled ThorVG: red read `ff0000ff` (R, G, B, A) after a full draw, kept and blended once under a backdrop canvas over the same memory, and moved by a partial redraw; an ARGB8888 own target read `0000ffff`. Tests read the bytes as they lie in memory. 108 tests. [engine](architecture/engine.md)
