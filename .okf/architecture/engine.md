@@ -28,12 +28,12 @@ sources:
 
 | Class | What it is |
 |---|---|
-| `ThorVGEngine` | extends topside's `RenderingEngineAdapter`; registered as `thorvg` on topside's `EngineManager`, and `name()` answers that; checks for `tvg_shape_append_segments()` and `tvg_swcanvas_alloc_target()` when it is made, then calls `tvg_engine_init()` with the configured threads; gives and takes `PixelMemory`; makes frames on a surface and keeps none of them, so a frame lives as long as whoever holds it; executes requests, keeps each compiled picture; a missed capability goes to the adapter's `missed()`, which sends `CapabilityMissing` once for each[^engine] |
+| `ThorVGEngine` | extends topside's `RenderingEngineAdapter` and implements `GlyphEngine`; registered as `thorvg` on topside's `EngineManager`, and `name()` answers that; checks for `tvg_shape_append_segments()` and `tvg_swcanvas_alloc_target()` when it is made, then calls `tvg_engine_init()` with the configured threads; gives and takes `PixelMemory`; makes frames on a surface and keeps none of them, so a frame lives as long as whoever holds it; executes requests, keeps each compiled picture; a missed capability goes to the adapter's `missed()`, which sends `CapabilityMissing` once for each[^engine] |
 | `ThorVGFrame` | one frame's memory and two ThorVG canvases on it, each with the scene it keeps; gives `PixelMemory` at one address for its life |
 | `ThorVGWalker` | topside's `SceneReader`: one request's walk, bringing a kept scene up to date with the lists |
-| `ThorVGNode` | one place in a kept scene: a group or a picture; its ThorVG scene, its children by key, and the transform, opacity and clip it was last drawn with |
-| `ThorVGCompiler` | topside's `PictureReader`: one picture into a ThorVG scene |
-| `ThorVGPicture` | that scene, never added to a canvas, and the capabilities the picture missed |
+| `ThorVGNode` | one place in a kept scene: a group or a picture; its ThorVG scene, its children by key, and the transform, opacity, clip and mask key it was last drawn with |
+| `ThorVGCompiler` | topside's `PictureReader` and `GlyphReader`: one picture into a ThorVG scene |
+| `ThorVGPicture` | that scene, never added to a canvas, optional scale/snap variants when the picture carries glyph masks, and the capabilities the picture missed |
 
 `config/thorvg.php` has one key, `threads`, which the engine passes to `tvg_engine_init()`. ThorVG counts its inits, and only the first in the process sets the threads (`tvgInitializer.cpp` 84-96).[^source] Neither of ThorVG's other engine options is a key: the software renderer turns dirty regions on for `Default` as well as for `SmartRender` (`tvgSwRenderer.cpp` 947-948), and `Aliased` is marked "Experimental API" (`thorvg.h` 147) and changes what is drawn, which a draw list does not ask for.[^header]
 
@@ -87,6 +87,10 @@ With no options, ThorVG's dirty regions are off: `preRender` returns at once (`t
 | `STROKE_MITER_LIMIT` | has it | `tvg_shape_set_stroke_miterlimit`; past the limit a miter is cut to a bevel, topside's `MITER`. |
 | `GRADIENT_HARD_STOPS` | has it | its color table takes the later color at two stops at one offset (`tvgSwFill.cpp` 88-141). Found as it is: two stops at offset 0 leave table entry 0 the first color, and a hard stop at 0 or 1 under repeat is softened by the wrap blend; nothing is built around either. |
 | `GRADIENT_UNLIMITED_STOPS` | has it | `Fill::update` reallocates the stops by the count it is given (`tvgFill.h` 59-76), and the software renderer walks every one into its color table (`_genColorTable`, `tvgSwFill.cpp` 89-141). The table holds 1024 colors (`SW_COLOR_TABLE`, `tvgSwCommon.h` 36): a table of colors, not a limit on stops. |
+
+# Glyphs
+
+`ThorVGEngine` implements `GlyphEngine` (`RUNS` and `MASKS` true) and `ThorVGCompiler` implements `GlyphReader`. A glyph run whose outline holds no quadratic segments (CFF cubics or straight-line polygons) compiles directly to a `Tvg_Shape` via `tvg_shape_append_segments()`. A run whose outline holds quadratic segments (`TVG_RESULT_NOT_SUPPORTED`) or whose face carries no outlines draws through `MaskDepth::FOUR_BYTES` loaded with `tvg_picture_load_raw(..., TVG_COLORSPACE_ARGB8888, true)` and attached via `tvg_paint_set_mask_method(..., TVG_MASK_METHOD_ALPHA)` to a filled rectangle carrying the solid or gradient paint, without reporting `QUADRATIC_SEGMENTS`. Because `tvgSwImage.cpp` exports the raw image outline at floating device coordinates even on its `image.direct` path, upright pure translations snap to whole device pixels for both picture-local and group transforms; `ThorVGPicture` caches scale-keyed templates (`0:0` and `free`) while keeping one `ThorVGPicture` per `Picture` in `engine()->kept` and avoiding unbounded caching for fractional group offsets.
 
 # Where the partial redraw falls short
 

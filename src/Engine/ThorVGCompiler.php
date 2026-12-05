@@ -10,14 +10,18 @@ use Surface\Contracts\Graphics\Picture;
 use Surface\Contracts\Engines\Capability;
 use Surface\Contracts\NutsAndBolts\Paint;
 use Surface\Contracts\NutsAndBolts\Matrix;
+use Surface\Contracts\Graphics\GlyphReader;
 use Surface\Contracts\NutsAndBolts\Outline;
 use Surface\Contracts\NutsAndBolts\FillRule;
+use Surface\Contracts\NutsAndBolts\GlyphRun;
+use Surface\Contracts\Typography\MaskDepth;
 use Surface\Contracts\NutsAndBolts\StrokeCap;
 use Surface\Contracts\Graphics\PictureReader;
 use Surface\Contracts\NutsAndBolts\SolidPaint;
 use Surface\Contracts\NutsAndBolts\StrokeJoin;
 use Surface\Contracts\Engines\EngineException;
 use Surface\Contracts\NutsAndBolts\StrokeStyle;
+use Surface\Contracts\Engines\EngineCapability;
 use Surface\Contracts\NutsAndBolts\GradientPaint;
 use Surface\Contracts\NutsAndBolts\GradientSpread;
 
@@ -26,34 +30,67 @@ use Surface\Contracts\NutsAndBolts\GradientSpread;
  * memory in one call, a transform or a clip opens a scene that holds what follows until the restore of its save, and a
  * clip is the inside of its path by the non-zero rule.
  *
+ * A glyph run whose outline holds no quadratics is filled as a vector shape; a run whose outline holds quadratics or
+ * whose face carries no outlines is drawn through a four-byte coverage mask attached with TVG_MASK_METHOD_ALPHA to a
+ * rectangle carrying the run's solid or gradient paint, without reporting QUADRATIC_SEGMENTS.
+ *
  * What ThorVG lacks is left out: a fill or stroke whose path holds a quadratic, and a clip whose path holds one, with
  * everything drawn under it until its restore.
  */
-class ThorVGCompiler implements PictureReader
+class ThorVGCompiler implements PictureReader, GlyphReader
 {
     /** @var list<Tvg_Paint> the scenes open, the picture's own first; what is drawn goes into the last */
     protected array $open;
 
-    /** @var list<int> for each save open, how many scenes were open when it was made */
+    /** @var array{float, float, float, float, float, float} current picture-local affine matrix */
+    protected array $local = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+    /** @var list<array{int, array{float, float, float, float, float, float}}> for each save open, how many scenes were open and the local matrix when it was made */
     protected array $saves = [];
 
     /** The number of saves open when a clip was left out; null while drawing. */
     protected ?int $leftOutAt = null;
 
-    /** @var array<string, Capability> */
+    /** @var array<string, EngineCapability> */
     protected array $missed = [];
 
-    protected function __construct(protected readonly Tvg_Paint $scene)
-    {
+    protected bool $hasMasks = false;
+
+    protected function __construct(
+        protected readonly Tvg_Paint $scene,
+        protected readonly float $scale,
+        protected readonly bool $snap,
+        protected readonly float $groupFx,
+        protected readonly float $groupFy,
+    ) {
         $this->open = [$scene];
     }
 
-    public static function compile(Picture $picture): ThorVGPicture
-    {
-        $compiler = new static(self::made(tvg_scene_new(), 'tvg_scene_new'));
+    public static function compile(
+        Picture $picture,
+        float $scale = 1.0,
+        bool $snap = true,
+        float $groupFx = 0.0,
+        float $groupFy = 0.0,
+        ?string $variantKey = null,
+    ): ThorVGPicture {
+        $compiler = new static(self::made(tvg_scene_new(), 'tvg_scene_new'), $scale, $snap, $groupFx, $groupFy);
         $picture->replay($compiler);
 
-        return new ThorVGPicture($compiler->scene, $compiler->missed);
+        return new ThorVGPicture($compiler->scene, $compiler->missed, $compiler->hasMasks, $variantKey);
+    }
+
+    public static function compileScene(
+        Picture $picture,
+        float $scale,
+        bool $snap,
+        float $groupFx,
+        float $groupFy,
+    ): Tvg_Paint {
+        $compiler = new static(self::made(tvg_scene_new(), 'tvg_scene_new'), $scale, $snap, $groupFx, $groupFy);
+        $picture->replay($compiler);
+
+        return $compiler->scene;
     }
 
     public function fill(Outline $outline, Paint $paint, FillRule $rule): void
@@ -67,15 +104,7 @@ class ThorVGCompiler implements PictureReader
         {
             return;
         }
-        ThorVGEngine::checked(tvg_shape_set_fill_rule($shape, $rule === FillRule::EVEN_ODD ? TVG_FILL_RULE_EVEN_ODD : TVG_FILL_RULE_NON_ZERO), 'tvg_shape_set_fill_rule');
-        if($paint instanceof SolidPaint)
-        {
-            ThorVGEngine::checked(tvg_shape_set_fill_color($shape, ...self::color($paint->components())), 'tvg_shape_set_fill_color');
-        }
-        else
-        {
-            ThorVGEngine::checked(tvg_shape_set_gradient($shape, self::gradient($paint)), 'tvg_shape_set_gradient');
-        }
+        $this->fillShape($shape, $paint, $rule);
         $this->add($shape);
     }
 
@@ -119,14 +148,104 @@ class ThorVGCompiler implements PictureReader
         $this->add($shape);
     }
 
+    public function glyphs(GlyphRun $run, Paint $paint): void
+    {
+        if(! is_null($this->leftOutAt) || is_null($run->box()))
+        {
+            return;
+        }
+        $nonZero = $run->outline(FillRule::NON_ZERO);
+        $evenOdd = $run->outline(FillRule::EVEN_ODD);
+        if(! is_null($nonZero) || ! is_null($evenOdd))
+        {
+            $shapes = [];
+            $supported = true;
+            foreach([[FillRule::NON_ZERO, $nonZero], [FillRule::EVEN_ODD, $evenOdd]] as [$rule, $memory])
+            {
+                if(is_null($memory) || $memory->count === 0)
+                {
+                    continue;
+                }
+                $shape = self::made(tvg_shape_new(), 'tvg_shape_new');
+                $result = tvg_shape_append_segments($shape, $memory->kinds, $memory->segments, $memory->numbers, $memory->count);
+                if($result === TVG_RESULT_NOT_SUPPORTED)
+                {
+                    $supported = false;
+                    break;
+                }
+                ThorVGEngine::checked($result, 'tvg_shape_append_segments');
+                $shapes[] = [$shape, $rule];
+            }
+            if($supported)
+            {
+                foreach($shapes as [$shape, $rule])
+                {
+                    $this->fillShape($shape, $paint, $rule);
+                    $this->add($shape);
+                }
+
+                return;
+            }
+        }
+
+        $this->hasMasks = true;
+        $mask = $run->mask($this->scale, MaskDepth::FOUR_BYTES);
+        if(is_null($mask) || $mask->width <= 0 || $mask->height <= 0)
+        {
+            return;
+        }
+        if($mask->stride !== $mask->width * 4)
+        {
+            throw new EngineException("ThorVG raw glyph masks require tightly packed 4-byte rows; got stride {$mask->stride} for width {$mask->width}.");
+        }
+
+        if($this->snap && self::isPureTranslation($this->local))
+        {
+            $devX = $this->groupFx + $this->local[4] * $this->scale;
+            $devY = $this->groupFy + $this->local[5] * $this->scale;
+            $snapDx = floor($devX + 0.5) - $devX;
+            $snapDy = floor($devY + 0.5) - $devY;
+            $x0 = ($mask->left + $snapDx) / $this->scale;
+            $y0 = ($mask->top + $snapDy) / $this->scale;
+        }
+        else
+        {
+            $x0 = $mask->left / $this->scale;
+            $y0 = $mask->top / $this->scale;
+        }
+        $w = $mask->width / $this->scale;
+        $h = $mask->height / $this->scale;
+
+        $fill = self::made(tvg_shape_new(), 'tvg_shape_new');
+        ThorVGEngine::checked(tvg_shape_append_rect($fill, $x0, $y0, $w, $h, 0.0, 0.0, true), 'tvg_shape_append_rect');
+        $this->fillShape($fill, $paint, FillRule::NON_ZERO);
+
+        $maskPicture = self::made(tvg_picture_new(), 'tvg_picture_new');
+        ThorVGEngine::checked(
+            tvg_picture_load_raw($maskPicture, $mask->address, $mask->width, $mask->height, TVG_COLORSPACE_ARGB8888, true),
+            'tvg_picture_load_raw',
+        );
+        ThorVGEngine::checked(
+            tvg_paint_set_transform($maskPicture, new Tvg_Matrix(1.0 / $this->scale, 0.0, $x0, 0.0, 1.0 / $this->scale, $y0, 0.0, 0.0, 1.0)),
+            'tvg_paint_set_transform',
+        );
+        ThorVGEngine::checked(tvg_paint_set_mask_method($fill, $maskPicture, TVG_MASK_METHOD_ALPHA), 'tvg_paint_set_mask_method');
+        $this->add($fill);
+    }
+
     public function save(): void
     {
-        $this->saves[] = count($this->open);
+        $this->saves[] = [count($this->open), $this->local];
     }
 
     public function restore(): void
     {
-        array_splice($this->open, array_pop($this->saves) ?? count($this->open));
+        $saved = array_pop($this->saves);
+        if(! is_null($saved))
+        {
+            array_splice($this->open, $saved[0]);
+            $this->local = $saved[1];
+        }
         if(! is_null($this->leftOutAt) && count($this->saves) < $this->leftOutAt)
         {
             $this->leftOutAt = null;
@@ -139,6 +258,7 @@ class ThorVGCompiler implements PictureReader
         {
             return;
         }
+        $this->local = self::multiply($this->local, $matrix->toArray());
         $scene = self::made(tvg_scene_new(), 'tvg_scene_new');
         ThorVGEngine::checked(tvg_paint_set_transform($scene, self::matrix($matrix)), 'tvg_paint_set_transform');
         $this->add($scene);
@@ -163,6 +283,34 @@ class ThorVGCompiler implements PictureReader
         ThorVGEngine::checked(tvg_paint_set_clip($scene, $clipper), 'tvg_paint_set_clip');
         $this->add($scene);
         $this->open[] = $scene;
+    }
+
+    /**
+     * Composes two affine matrices $left * $right, each as [a, b, c, d, e, f].
+     *
+     * @param array{float, float, float, float, float, float} $left
+     * @param array{float, float, float, float, float, float} $right
+     * @return array{float, float, float, float, float, float}
+     */
+    public static function multiply(array $left, array $right): array
+    {
+        [$a1, $b1, $c1, $d1, $e1, $f1] = $left;
+        [$a2, $b2, $c2, $d2, $e2, $f2] = $right;
+
+        return [
+            $a1 * $a2 + $c1 * $b2,
+            $b1 * $a2 + $d1 * $b2,
+            $a1 * $c2 + $c1 * $d2,
+            $b1 * $c2 + $d1 * $d2,
+            $a1 * $e2 + $c1 * $f2 + $e1,
+            $b1 * $e2 + $d1 * $f2 + $f1,
+        ];
+    }
+
+    /** @param array{float, float, float, float, float, float} $m */
+    public static function isPureTranslation(array $m): bool
+    {
+        return $m[0] === 1.0 && $m[1] === 0.0 && $m[2] === 0.0 && $m[3] === 1.0;
     }
 
     /** A Matrix as ThorVG's: x′ = e11·x + e12·y + e13, y′ = e21·x + e22·y + e23. */
@@ -231,6 +379,19 @@ class ThorVGCompiler implements PictureReader
         }
 
         return $shape;
+    }
+
+    protected function fillShape(Tvg_Paint $shape, Paint $paint, FillRule $rule): void
+    {
+        ThorVGEngine::checked(tvg_shape_set_fill_rule($shape, $rule === FillRule::EVEN_ODD ? TVG_FILL_RULE_EVEN_ODD : TVG_FILL_RULE_NON_ZERO), 'tvg_shape_set_fill_rule');
+        if($paint instanceof SolidPaint)
+        {
+            ThorVGEngine::checked(tvg_shape_set_fill_color($shape, ...self::color($paint->components())), 'tvg_shape_set_fill_color');
+        }
+        else
+        {
+            ThorVGEngine::checked(tvg_shape_set_gradient($shape, self::gradient($paint)), 'tvg_shape_set_gradient');
+        }
     }
 
     protected function add(Tvg_Paint $paint): void

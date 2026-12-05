@@ -33,3 +33,4 @@ function core(): RenderedInstance
 }
 
 require_once __DIR__.'/Support/scene.php';
+require_once __DIR__.'/Support/fonts.php';

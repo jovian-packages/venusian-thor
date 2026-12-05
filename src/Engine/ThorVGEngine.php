@@ -9,17 +9,19 @@ use Surface\Engines\FrameResponse;
 use Surface\NutsAndBolts\FormatSpec;
 use Surface\Contracts\Graphics\Picture;
 use Surface\Contracts\Engines\Capability;
+use Surface\Contracts\Engines\GlyphEngine;
 use Surface\Contracts\Engines\FrameOutcome;
 use Surface\Engines\RenderingEngineAdapter;
 use Surface\Contracts\Engines\DrawingSurface;
 use Surface\Contracts\Engines\EngineException;
+use Surface\Contracts\Engines\GlyphCapability;
 
 /**
  * ThorVG as an engine: it keeps a scene of its own for each frame and draws into premultiplied memory, its own or
  * memory a surface lends it. A request whose frame holds its last draw is drawn by changing only what differs, and
  * ThorVG answers the regions it redrew.
  */
-class ThorVGEngine extends RenderingEngineAdapter
+class ThorVGEngine extends RenderingEngineAdapter implements GlyphEngine
 {
     /** @var WeakMap<Picture, ThorVGPicture> each picture compiled, for as long as the picture lives */
     public readonly WeakMap $kept;
@@ -50,6 +52,13 @@ class ThorVGEngine extends RenderingEngineAdapter
             Capability::STROKE_DASHES, Capability::STROKE_MITER_LIMIT, Capability::GRADIENT_HARD_STOPS,
             Capability::GRADIENT_UNLIMITED_STOPS => true,
             Capability::QUADRATIC_SEGMENTS => false,
+        };
+    }
+
+    public function supportsGlyphs(GlyphCapability $capability): bool
+    {
+        return match ($capability) {
+            GlyphCapability::RUNS, GlyphCapability::MASKS => true,
         };
     }
 

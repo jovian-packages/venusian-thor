@@ -1,5 +1,9 @@
 # Log
 
+## 2026-12-05
+
+* Stage 5 typography: `ThorVGEngine` implements `GlyphEngine` (`RUNS` and `MASKS` true) and `ThorVGCompiler` implements `GlyphReader`. Outline runs without quadratics compile via `tvg_shape_append_segments()`; TrueType quadratic runs and outline-less bitmap runs draw through `MaskDepth::FOUR_BYTES` (`tvg_picture_load_raw(..., true)` + `TVG_MASK_METHOD_ALPHA` on a solid- or gradient-filled rect) without reporting `QUADRATIC_SEGMENTS`. Upright translations snap to whole device pixels under both picture-local and group transforms, preserving `engine()->kept[$picture]` identity across scales and `LAST_DRAW` partial redraws. 115 passed on PHP 8.4 ZTS; breaking quadratic fallback fails `GlyphsTest`. [engine](architecture/engine.md)
+
 ## 2026-12-03
 
 * `frame()` takes the memory a surface lends as `PixelMemory`, and otherwise makes a frame of its own from `formats()`, whether the surface lends nothing or only forms the engine does not take (topside 93f3ab1): the "lends only another form" refusal is gone. A test: a surface lending only another form gets a frame of the engine's own in its first wanted format. [engine](architecture/engine.md)

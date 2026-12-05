@@ -33,6 +33,7 @@ class ThorVGNode
         public readonly Tvg_Paint $paint,
         public readonly Tvg_Paint $container,
         public readonly ?Outline $clip = null,
+        public readonly ?string $maskKey = null,
     ) {
         $this->of = is_null($of) ? null : WeakReference::create($of);
     }

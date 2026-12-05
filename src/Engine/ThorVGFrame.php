@@ -10,8 +10,8 @@ use Surface\Engines\PixelMemory;
 use Surface\NutsAndBolts\FormatSpec;
 use Surface\Contracts\Engines\Frame;
 use Surface\Contracts\Engines\FrameHolds;
-use Surface\Contracts\Engines\Capability;
 use Surface\Contracts\Engines\EngineException;
+use Surface\Contracts\Engines\EngineCapability;
 
 /**
  * One frame's memory and the ThorVG canvases that draw into it, each with the scene it keeps. ThorVG fixes how a
@@ -145,7 +145,7 @@ class ThorVGFrame implements Frame
      * Draws $lists in order, the first under the rest, as $holds says the memory is.
      *
      * @param list<DrawList> $lists
-     * @return array{list<array{int, int, int, int}>, list<Capability>} the regions changed and what the lists used that ThorVG lacks
+     * @return array{list<array{int, int, int, int}>, list<EngineCapability>} the regions changed and what the lists used that ThorVG lacks
      */
     public function draw(array $lists, FrameHolds $holds): array
     {
@@ -206,7 +206,7 @@ class ThorVGFrame implements Frame
     /** @param list<DrawList> $lists */
     protected function walk(ThorVGNode $root, array $lists): ThorVGWalker
     {
-        $walker = new ThorVGWalker($root, $this->engine->kept);
+        $walker = new ThorVGWalker($root, $this->engine->kept, $this->scale);
         foreach($lists as $list)
         {
             $list->read($walker);
